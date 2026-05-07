@@ -1,103 +1,242 @@
 package com.bridgelabz.service;
 
 import com.bridgelabz.dto.QuantityDTO;
+import com.bridgelabz.dto.QuantityMeasurementDTO;
 import com.bridgelabz.enums.*;
 import com.bridgelabz.exception.QuantityMeasurementException;
 import com.bridgelabz.interfaces.IMeasurable;
 import com.bridgelabz.model.QuantityMeasurementEntity;
-import com.bridgelabz.repository.IQuantityMeasurementRepository;
-import com.bridgelabz.repository.QuantityMeasurementCacheRepository;
+import com.bridgelabz.repository.QuantityMeasurementRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 /**
- * UC16 – QuantityMeasurementServiceImpl
- *
- * Business logic layer.  The repository is injected via constructor,
- * allowing the caller to choose between the in-memory cache and the
- * JDBC-backed database repository without changing service logic.
+ * UC17 – Spring Service implementation of {@link IQuantityMeasurementService}.
+ * Uses Spring Data JPA repository for persistence and Spring DI for wiring.
  */
+@Service
 public class QuantityMeasurementServiceImpl implements IQuantityMeasurementService {
 
     private static final Logger logger =
             LoggerFactory.getLogger(QuantityMeasurementServiceImpl.class);
 
-    private final IQuantityMeasurementRepository repo;
+    @Autowired
+    private QuantityMeasurementRepository repository;
 
-    /** Default constructor – uses the in-memory cache (UC15 backward compat). */
-    public QuantityMeasurementServiceImpl() {
-        this(QuantityMeasurementCacheRepository.getInstance());
-    }
+    // ----------------------------------------------------------------
+    // Compare
+    // ----------------------------------------------------------------
+    @Override
+    public QuantityMeasurementDTO compareQuantities(QuantityDTO thisQty, QuantityDTO thatQty) {
+        logger.debug("compareQuantities: {} {} vs {} {}",
+                thisQty.value, thisQty.unit, thatQty.value, thatQty.unit);
 
-    /** DI constructor – caller supplies the repository implementation. */
-    public QuantityMeasurementServiceImpl(IQuantityMeasurementRepository repo) {
-        this.repo = repo;
-        logger.info("QuantityMeasurementServiceImpl initialised with {}",
-                repo.getClass().getSimpleName());
+        QuantityMeasurementEntity entity = buildEntity(thisQty, thatQty, "compare");
+        try {
+            IMeasurable unitA = resolveUnit(thisQty.unit);
+            IMeasurable unitB = resolveUnit(thatQty.unit);
+            validateSameType(unitA, unitB, "compare");
+
+            boolean result = Double.compare(
+                    unitA.toBaseUnit(thisQty.value),
+                    unitB.toBaseUnit(thatQty.value)) == 0;
+
+            entity.setResultString(String.valueOf(result));
+            entity.setError(false);
+            logger.info("compareQuantities result={}", result);
+        } catch (Exception ex) {
+            entity.setError(true);
+            entity.setErrorMessage(ex.getMessage());
+            logger.error("compareQuantities error: {}", ex.getMessage());
+        }
+        return QuantityMeasurementDTO.fromEntity(repository.save(entity));
     }
 
     // ----------------------------------------------------------------
-    // IQuantityMeasurementService
+    // Convert
     // ----------------------------------------------------------------
-
     @Override
-    public double add(QuantityDTO a, QuantityDTO b) {
-        logger.debug("add() called: {} {} + {} {}", a.value, a.unit, b.value, b.unit);
+    public QuantityMeasurementDTO convertQuantity(QuantityDTO thisQty, QuantityDTO thatQty) {
+        logger.debug("convertQuantity: {} {} -> {}", thisQty.value, thisQty.unit, thatQty.unit);
 
-        IMeasurable unitA = resolveUnit(a.unit);
-        IMeasurable unitB = resolveUnit(b.unit);
+        QuantityMeasurementEntity entity = buildEntity(thisQty, thatQty, "convert");
+        try {
+            IMeasurable unitA = resolveUnit(thisQty.unit);
+            IMeasurable unitB = resolveUnit(thatQty.unit);
+            validateSameType(unitA, unitB, "convert");
 
-        validateSameType(unitA, unitB);
-        unitA.validateOperationSupport("add");
+            double baseValue = unitA.toBaseUnit(thisQty.value);
+            double converted = unitB.fromBaseUnit(baseValue);
 
-        double result = unitA.toBaseUnit(a.value) + unitB.toBaseUnit(b.value);
+            entity.setResultValue(converted);
+            entity.setResultUnit(thatQty.unit);
+            entity.setResultMeasurementType(thatQty.measurementType);
+            entity.setError(false);
+            logger.info("convertQuantity result={} {}", converted, thatQty.unit);
+        } catch (Exception ex) {
+            entity.setError(true);
+            entity.setErrorMessage(ex.getMessage());
+            logger.error("convertQuantity error: {}", ex.getMessage());
+        }
+        return QuantityMeasurementDTO.fromEntity(repository.save(entity));
+    }
 
-        QuantityMeasurementEntity entity =
-                new QuantityMeasurementEntity(result, "ADD", unitA.getMeasurementType());
-        repo.save(entity);
+    // ----------------------------------------------------------------
+    // Add
+    // ----------------------------------------------------------------
+    @Override
+    public QuantityMeasurementDTO addQuantities(QuantityDTO thisQty, QuantityDTO thatQty) {
+        logger.debug("addQuantities: {} {} + {} {}",
+                thisQty.value, thisQty.unit, thatQty.value, thatQty.unit);
 
-        logger.info("add() result={} ({})", result, unitA.getMeasurementType());
-        return result;
+        QuantityMeasurementEntity entity = buildEntity(thisQty, thatQty, "add");
+        try {
+            IMeasurable unitA = resolveUnit(thisQty.unit);
+            IMeasurable unitB = resolveUnit(thatQty.unit);
+            validateSameType(unitA, unitB, "add");
+            unitA.validateOperationSupport("add");
+
+            double sumBase = unitA.toBaseUnit(thisQty.value) + unitB.toBaseUnit(thatQty.value);
+            // Express result back in thisQty's unit
+            double resultInThisUnit = unitA.fromBaseUnit(sumBase);
+
+            entity.setResultValue(resultInThisUnit);
+            entity.setResultUnit(thisQty.unit);
+            entity.setResultMeasurementType(thisQty.measurementType);
+            entity.setError(false);
+            logger.info("addQuantities result={} {}", resultInThisUnit, thisQty.unit);
+        } catch (Exception ex) {
+            entity.setError(true);
+            entity.setErrorMessage("add Error: " + ex.getMessage());
+            logger.error("addQuantities error: {}", ex.getMessage());
+        }
+        return QuantityMeasurementDTO.fromEntity(repository.save(entity));
+    }
+
+    // ----------------------------------------------------------------
+    // Subtract
+    // ----------------------------------------------------------------
+    @Override
+    public QuantityMeasurementDTO subtractQuantities(QuantityDTO thisQty, QuantityDTO thatQty) {
+        logger.debug("subtractQuantities: {} {} - {} {}",
+                thisQty.value, thisQty.unit, thatQty.value, thatQty.unit);
+
+        QuantityMeasurementEntity entity = buildEntity(thisQty, thatQty, "subtract");
+        try {
+            IMeasurable unitA = resolveUnit(thisQty.unit);
+            IMeasurable unitB = resolveUnit(thatQty.unit);
+            validateSameType(unitA, unitB, "subtract");
+            unitA.validateOperationSupport("subtract");
+
+            double diffBase = unitA.toBaseUnit(thisQty.value) - unitB.toBaseUnit(thatQty.value);
+            double resultInThisUnit = unitA.fromBaseUnit(diffBase);
+
+            entity.setResultValue(resultInThisUnit);
+            entity.setResultUnit(thisQty.unit);
+            entity.setResultMeasurementType(thisQty.measurementType);
+            entity.setError(false);
+            logger.info("subtractQuantities result={} {}", resultInThisUnit, thisQty.unit);
+        } catch (Exception ex) {
+            entity.setError(true);
+            entity.setErrorMessage("subtract Error: " + ex.getMessage());
+            logger.error("subtractQuantities error: {}", ex.getMessage());
+        }
+        return QuantityMeasurementDTO.fromEntity(repository.save(entity));
+    }
+
+    // ----------------------------------------------------------------
+    // Divide
+    // ----------------------------------------------------------------
+    @Override
+    public QuantityMeasurementDTO divideQuantities(QuantityDTO thisQty, QuantityDTO thatQty) {
+        logger.debug("divideQuantities: {} {} / {} {}",
+                thisQty.value, thisQty.unit, thatQty.value, thatQty.unit);
+
+        QuantityMeasurementEntity entity = buildEntity(thisQty, thatQty, "divide");
+        try {
+            IMeasurable unitA = resolveUnit(thisQty.unit);
+            IMeasurable unitB = resolveUnit(thatQty.unit);
+            validateSameType(unitA, unitB, "divide");
+            unitA.validateOperationSupport("divide");
+
+            double baseA = unitA.toBaseUnit(thisQty.value);
+            double baseB = unitB.toBaseUnit(thatQty.value);
+            if (baseB == 0) throw new ArithmeticException("Divide by zero");
+
+            double ratio = baseA / baseB;
+            entity.setResultValue(ratio);
+            entity.setError(false);
+            logger.info("divideQuantities result={}", ratio);
+        } catch (Exception ex) {
+            entity.setError(true);
+            entity.setErrorMessage(ex.getMessage());
+            logger.error("divideQuantities error: {}", ex.getMessage());
+            // Re-throw so GlobalExceptionHandler can set correct HTTP status
+            repository.save(entity);
+            throw (ex instanceof RuntimeException re) ? re : new RuntimeException(ex);
+        }
+        return QuantityMeasurementDTO.fromEntity(repository.save(entity));
+    }
+
+    // ----------------------------------------------------------------
+    // History / Query methods
+    // ----------------------------------------------------------------
+    @Override
+    public List<QuantityMeasurementDTO> getHistoryByOperation(String operation) {
+        return QuantityMeasurementDTO.fromEntityList(
+                repository.findByOperation(operation.toUpperCase()));
     }
 
     @Override
-    public boolean compare(QuantityDTO a, QuantityDTO b) {
-        logger.debug("compare() called: {} {} vs {} {}", a.value, a.unit, b.value, b.unit);
+    public List<QuantityMeasurementDTO> getHistoryByMeasurementType(String measurementType) {
+        return QuantityMeasurementDTO.fromEntityList(
+                repository.findByThisMeasurementType(measurementType));
+    }
 
-        IMeasurable unitA = resolveUnit(a.unit);
-        IMeasurable unitB = resolveUnit(b.unit);
+    @Override
+    public long countByOperation(String operation) {
+        return repository.countByOperationAndIsErrorFalse(operation.toUpperCase());
+    }
 
-        double valA = unitA.toBaseUnit(a.value);
-        double valB = unitB.toBaseUnit(b.value);
-
-        boolean equal = Double.compare(valA, valB) == 0;
-        logger.info("compare() result={} ({} vs {})", equal, valA, valB);
-        return equal;
+    @Override
+    public List<QuantityMeasurementDTO> getErrorHistory() {
+        return QuantityMeasurementDTO.fromEntityList(repository.findByIsErrorTrue());
     }
 
     // ----------------------------------------------------------------
     // Private helpers
     // ----------------------------------------------------------------
 
-    /**
-     * Resolves a unit name string to the matching {@link IMeasurable} enum constant.
-     * Tries each category in order; throws {@link QuantityMeasurementException}
-     * if none match.
-     */
     private IMeasurable resolveUnit(String unit) {
         try { return LengthUnit.valueOf(unit); }      catch (Exception ignored) {}
         try { return WeightUnit.valueOf(unit); }      catch (Exception ignored) {}
         try { return VolumeUnit.valueOf(unit); }      catch (Exception ignored) {}
         try { return TemperatureUnit.valueOf(unit); } catch (Exception ignored) {}
-
         throw new QuantityMeasurementException("Invalid unit: " + unit);
     }
 
-    private void validateSameType(IMeasurable unitA, IMeasurable unitB) {
-        if (!unitA.getMeasurementType().equals(unitB.getMeasurementType())) {
+    private void validateSameType(IMeasurable a, IMeasurable b, String op) {
+        if (!a.getMeasurementType().equals(b.getMeasurementType())) {
             throw new QuantityMeasurementException(
-                    "Cannot operate on different measurement types: "
-                    + unitA.getMeasurementType() + " and " + unitB.getMeasurementType());
+                    "Cannot perform arithmetic between different measurement categories: "
+                    + a.getMeasurementType() + " and " + b.getMeasurementType());
         }
+    }
+
+    private QuantityMeasurementEntity buildEntity(
+            QuantityDTO thisQty, QuantityDTO thatQty, String operation) {
+        QuantityMeasurementEntity e = new QuantityMeasurementEntity();
+        e.setThisValue(thisQty.value != null ? thisQty.value : 0);
+        e.setThisUnit(thisQty.unit);
+        e.setThisMeasurementType(thisQty.measurementType);
+        e.setThatValue(thatQty.value != null ? thatQty.value : 0);
+        e.setThatUnit(thatQty.unit);
+        e.setThatMeasurementType(thatQty.measurementType);
+        e.setOperation(operation.toUpperCase());
+        return e;
     }
 }
