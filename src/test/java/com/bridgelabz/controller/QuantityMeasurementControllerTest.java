@@ -1,36 +1,65 @@
 package com.bridgelabz.controller;
 
 import com.bridgelabz.dto.QuantityDTO;
-import org.junit.jupiter.api.Test;
+import com.bridgelabz.repository.QuantityMeasurementCacheRepository;
+import com.bridgelabz.repository.QuantityMeasurementDatabaseRepository;
+import com.bridgelabz.util.ConnectionPool;
+import org.junit.jupiter.api.*;
+
 import static org.junit.jupiter.api.Assertions.*;
 
-public class QuantityMeasurementControllerTest {
+/**
+ * UC16 – Controller layer tests.
+ */
+class QuantityMeasurementControllerTest {
 
-    private QuantityMeasurementController controller = new QuantityMeasurementController();
+    // Default controller (cache-backed – UC15 compat)
+    private final QuantityMeasurementController controller =
+            new QuantityMeasurementController();
 
     @Test
     void givenQuantities_whenCompared_shouldReturnTrue() {
-        QuantityDTO q1 = new QuantityDTO();
-        q1.value = 1;
-        q1.unit = "FEET";
-
-        QuantityDTO q2 = new QuantityDTO();
-        q2.value = 12;
-        q2.unit = "INCH";
-
-        assertTrue(controller.compare(q1, q2));
+        assertTrue(controller.compare(dto(1, "FEET"), dto(12, "INCH")));
     }
 
     @Test
     void givenQuantities_whenAdded_shouldReturnCorrectSum() {
-        QuantityDTO q1 = new QuantityDTO();
-        q1.value = 2;
-        q1.unit = "FEET";
+        assertEquals(48.0, controller.add(dto(2, "FEET"), dto(24, "INCH")));
+    }
 
-        QuantityDTO q2 = new QuantityDTO();
-        q2.value = 24;
-        q2.unit = "INCH";
+    // ----------------------------------------------------------------
+    // Database-backed controller (UC16)
+    // ----------------------------------------------------------------
 
-        assertEquals(48, controller.add(q1, q2));
+    private static QuantityMeasurementController dbController;
+
+    @BeforeAll
+    static void setUpDb() {
+        ConnectionPool.reset();
+        dbController = new QuantityMeasurementController(
+                new QuantityMeasurementDatabaseRepository());
+    }
+
+    @AfterAll
+    static void tearDownDb() {
+        ConnectionPool.reset();
+    }
+
+    @Test
+    void givenDatabaseController_whenCompare_shouldReturnTrue() {
+        assertTrue(dbController.compare(dto(1, "KILOGRAM"), dto(1000, "GRAM")));
+    }
+
+    @Test
+    void givenDatabaseController_whenAdd_shouldReturnCorrectSum() {
+        assertEquals(24.0, dbController.add(dto(1, "FEET"), dto(12, "INCH")));
+    }
+
+    // ----------------------------------------------------------------
+    private QuantityDTO dto(double value, String unit) {
+        QuantityDTO d = new QuantityDTO();
+        d.value = value;
+        d.unit = unit;
+        return d;
     }
 }
