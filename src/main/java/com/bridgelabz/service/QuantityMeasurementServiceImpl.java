@@ -5,23 +5,86 @@ import com.bridgelabz.enums.*;
 import com.bridgelabz.exception.QuantityMeasurementException;
 import com.bridgelabz.interfaces.IMeasurable;
 import com.bridgelabz.model.QuantityMeasurementEntity;
-import com.bridgelabz.repository.*;
+import com.bridgelabz.repository.IQuantityMeasurementRepository;
+import com.bridgelabz.repository.QuantityMeasurementCacheRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * Service implementation for quantity measurement operations.
- * Resolves unit strings to IMeasurable instances, validates compatibility,
- * and delegates persistence to the repository.
+ * UC16 – QuantityMeasurementServiceImpl
+ *
+ * Business logic layer.  The repository is injected via constructor,
+ * allowing the caller to choose between the in-memory cache and the
+ * JDBC-backed database repository without changing service logic.
  */
 public class QuantityMeasurementServiceImpl implements IQuantityMeasurementService {
 
-    private final IQuantityMeasurementRepository repo =
-            QuantityMeasurementCacheRepository.getInstance();
+    private static final Logger logger =
+            LoggerFactory.getLogger(QuantityMeasurementServiceImpl.class);
+
+    private final IQuantityMeasurementRepository repo;
+
+    /** Default constructor – uses the in-memory cache (UC15 backward compat). */
+    public QuantityMeasurementServiceImpl() {
+        this(QuantityMeasurementCacheRepository.getInstance());
+    }
+
+    /** DI constructor – caller supplies the repository implementation. */
+    public QuantityMeasurementServiceImpl(IQuantityMeasurementRepository repo) {
+        this.repo = repo;
+        logger.info("QuantityMeasurementServiceImpl initialised with {}",
+                repo.getClass().getSimpleName());
+    }
+
+    // ----------------------------------------------------------------
+    // IQuantityMeasurementService
+    // ----------------------------------------------------------------
+
+    @Override
+    public double add(QuantityDTO a, QuantityDTO b) {
+        logger.debug("add() called: {} {} + {} {}", a.value, a.unit, b.value, b.unit);
+
+        IMeasurable unitA = resolveUnit(a.unit);
+        IMeasurable unitB = resolveUnit(b.unit);
+
+        validateSameType(unitA, unitB);
+        unitA.validateOperationSupport("add");
+
+        double result = unitA.toBaseUnit(a.value) + unitB.toBaseUnit(b.value);
+
+        QuantityMeasurementEntity entity =
+                new QuantityMeasurementEntity(result, "ADD", unitA.getMeasurementType());
+        repo.save(entity);
+
+        logger.info("add() result={} ({})", result, unitA.getMeasurementType());
+        return result;
+    }
+
+    @Override
+    public boolean compare(QuantityDTO a, QuantityDTO b) {
+        logger.debug("compare() called: {} {} vs {} {}", a.value, a.unit, b.value, b.unit);
+
+        IMeasurable unitA = resolveUnit(a.unit);
+        IMeasurable unitB = resolveUnit(b.unit);
+
+        double valA = unitA.toBaseUnit(a.value);
+        double valB = unitB.toBaseUnit(b.value);
+
+        boolean equal = Double.compare(valA, valB) == 0;
+        logger.info("compare() result={} ({} vs {})", equal, valA, valB);
+        return equal;
+    }
+
+    // ----------------------------------------------------------------
+    // Private helpers
+    // ----------------------------------------------------------------
 
     /**
-     * Resolves a unit name string to the corresponding IMeasurable enum constant.
-     * Tries each unit category in order; throws if none match.
+     * Resolves a unit name string to the matching {@link IMeasurable} enum constant.
+     * Tries each category in order; throws {@link QuantityMeasurementException}
+     * if none match.
      */
-    private IMeasurable getUnit(String unit) {
+    private IMeasurable resolveUnit(String unit) {
         try { return LengthUnit.valueOf(unit); }      catch (Exception ignored) {}
         try { return WeightUnit.valueOf(unit); }      catch (Exception ignored) {}
         try { return VolumeUnit.valueOf(unit); }      catch (Exception ignored) {}
@@ -30,44 +93,11 @@ public class QuantityMeasurementServiceImpl implements IQuantityMeasurementServi
         throw new QuantityMeasurementException("Invalid unit: " + unit);
     }
 
-    /**
-     * Adds two quantities and returns the result in the base unit of their
-     * measurement type. Both quantities must belong to the same measurement
-     * category (e.g., both LENGTH), and the category must support arithmetic.
-     */
-    @Override
-    public double add(QuantityDTO a, QuantityDTO b) {
-        IMeasurable unitA = getUnit(a.unit);
-        IMeasurable unitB = getUnit(b.unit);
-
+    private void validateSameType(IMeasurable unitA, IMeasurable unitB) {
         if (!unitA.getMeasurementType().equals(unitB.getMeasurementType())) {
             throw new QuantityMeasurementException(
-                    "Cannot add different measurement types: "
+                    "Cannot operate on different measurement types: "
                     + unitA.getMeasurementType() + " and " + unitB.getMeasurementType());
         }
-
-        // Throws UnsupportedOperationException for Temperature
-        unitA.validateOperationSupport("add");
-
-        double result = unitA.toBaseUnit(a.value) + unitB.toBaseUnit(b.value);
-
-        repo.save(new QuantityMeasurementEntity(result, "ADD"));
-        return result;
-    }
-
-    /**
-     * Compares two quantities by converting both to their base unit and
-     * checking for equality. Both quantities must belong to the same
-     * measurement category.
-     */
-    @Override
-    public boolean compare(QuantityDTO a, QuantityDTO b) {
-        IMeasurable unitA = getUnit(a.unit);
-        IMeasurable unitB = getUnit(b.unit);
-
-        double valA = unitA.toBaseUnit(a.value);
-        double valB = unitB.toBaseUnit(b.value);
-
-        return Double.compare(valA, valB) == 0;
     }
 }
